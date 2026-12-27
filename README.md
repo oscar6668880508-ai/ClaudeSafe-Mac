@@ -4,7 +4,7 @@
 [![Platform: macOS 14+](https://img.shields.io/badge/macOS-14%2B%20SwiftUI-0071e3.svg)](#快速开始与源码构建)
 [![Engine: OrbStack / Docker](https://img.shields.io/badge/Container-OrbStack%20%7C%20Docker-2496ed.svg)](#环境要求)
 
-> **一款专为 macOS 打造的原生 SwiftUI 隔离桌面应用（`ClaudeSafe.app`）**：底层采用「网络网关容器 + 无网卡桌面容器」双容器物理隔离架构，内置 `sing-box` 透明代理与 `iptables` 硬熔断防火墙，支持**真实隧道三阶段 IP 质量评分、自动对齐节点时区与语言、多账号独立桌面防关联、零密码弹窗内嵌 60fps Retina 桌面**以及 **Mac 拖放无痕传文件**。
+> **一款专为 macOS 打造的原生 SwiftUI 隔离桌面应用（`ClaudeSafe.app`）**：**全程傻瓜式引导，自动协助安装容器环境并帮你检测筛选适合的网络配置，无需懂 Docker 或命令行**。底层采用「网络网关容器 + 无网卡桌面容器」双容器物理隔离架构，内置 `sing-box` 透明代理与 `iptables` 硬熔断防火墙，支持**真实隧道三阶段 IP 质量评分、自动对齐节点时区与语言、多账号独立桌面防关联、零密码弹窗内嵌 60fps Retina 桌面**以及 **Mac 拖放无痕传文件**。
 
 本项目受 [jidouqie/goldcage](https://github.com/jidouqie/goldcage) 启发，面向 macOS 进行深度安全加固与原生应用重构，采用 **MIT 协议完全开源，欢迎自由使用、Fork 与二次开发（二改）**。
 
@@ -65,7 +65,7 @@ flowchart LR
 - 支持一键**高危地区硬拦截**（`CN / HK / MO / RU / BY / IR / KP / SY / CU`）。
 
 ### 4. 原生 macOS 体验 & 多账号物理隔离
-- **三步极简引导**：选目标地区 → 导入/选择节点（支持 `vless / vmess / trojan / ss / hysteria2 / tuic / socks5` 单条链接、多行文本、Base64 订阅、订阅 URL、Clash YAML 含 `ws/grpc/h2` 传输层、本地配置文件与手动补全）→ 核对 IP 一键进入独立隔离桌面窗口。
+- **傻瓜式引导装容器 + 筛选网络配置**：打开软件即可跟随内置向导自动检测并协助安装容器引擎与镜像，完全不用手动敲 Docker 命令；选目标地区并导入节点（支持 `vless / vmess / trojan / ss / hysteria2 / tuic / socks5` 单条链接、多行文本、Base64 订阅、订阅 URL、Clash YAML 含 `ws/grpc/h2` 传输层、本地配置文件与手动补全）后，软件会自动在隔离隧道里帮你筛选和核对适合的网络配置，一键进入独立隔离桌面窗口。
 - **多开账号彻底隔离**：每个多开实例拥有独立的随机商用主机名、随机 OUI MAC 地址、独立持久化数据卷与 4 个独立命名工作卷（`${DATA_VOLUME}_skills / _desktop / _downloads / _code`），支持侧栏右键一键**「重置桌面环境」**或**「删除隔离桌面」**。
 - **零路径泄露文件传输（MacDrop）**：直接把 Mac 文件拖入隔离桌面窗口，或点击顶栏「传入文件 / 导出文件」，底层全部走 `docker cp` 与独立实例导出子目录，**绝不 bind-mount 宿主机 `/Users/...` 目录**。
 
@@ -101,6 +101,16 @@ open ClaudeSafe.app
 - `mac/check.command`：运行容器内环境自检
 - `mac/sync-geo.command`：手动重对齐节点时区与语言
 - `mac/new-instance.command`：命令行创建多开实例
+
+---
+
+## 网络配置筛选与自建独享 VPS 接入
+
+- **自动帮你找适合的网络配置**：如果你手头有多条节点或订阅，直接导入即可，软件会在真实 `sing-box` 隔离隧道内自动完成归属地、风险分与防泄露核验，帮你挑出干净可用的配置，无需自己盲猜或在宿主机裸测。
+- **自建独享海外 VPS 怎么接入**：
+  1. 裸 VPS 本身不能直接把公网 IP 填进 ClaudeSafe，请先在你的海外独享 VPS 上部署任意常见代理服务端（如 `VLESS + Reality`、`Trojan`、`Shadowsocks`、`Hysteria2` 或 `SOCKS5`）并导出标准节点链接。
+  2. 将节点链接直接粘贴导入 `ClaudeSafe`，内置 `sing-box` 会自动接管连接，**无需在宿主机额外安装或开启第三方代理客户端转发**。
+- **关于独享机房 IP 评分的说明**：自建独享 VPS 在第一阶段检测中通常会识别为「机房 / Hosting」而非「原生家宽」，总分略低于真住宅 IP 属于正常现象。只要确认该 IP 为**本人独享、第二阶段风险分低且无历史滥用、第三阶段 IPv6/DNS 零泄露、出口地区位于目标服务支持列表内**，即可放心使用。
 
 ---
 
