@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# cage-theme —— 为隔离 XFCE 桌面应用现代 macOS 浅色系（Light Mode）美化主题
+# - WhiteSur-Light GTK/XFWM4 + WhiteSur 矢量图标 + WhiteSur-cursors 光标
+# - Inter 界面字体 + 瓷白浅色壁纸
+# - 顶部极简浅色菜单栏 (panel-1) + 底部原生居中瓷白 Dock (panel-2，0 合成器伪影、0 黑边)
+# ==============================================================================
+set -euo pipefail
+
+H=/config
+U=abc
+WALLPAPER="/usr/share/backgrounds/claudesafe-wallpaper.png"
+[ -f "$WALLPAPER" ] || WALLPAPER="/usr/share/backgrounds/WhiteSur-light.jpg"
+LIVE_MODE=0
+[ "${1:-}" = "--live" ] && LIVE_MODE=1
+
+mkdir -p "$H/.config/gtk-3.0" "$H/.config/xfce4/terminal" "$H/.config/xfce4/xfconf/xfce-perchannel-xml" "$H/.icons/default" "$H/.local/share/applications"
+# 清理遗留的 Plank 配置，防止出现双 Dock
+rm -rf "$H/.config/plank" "$H/.config/autostart/plank.desktop" 2>/dev/null || true
+
+cat > "$H/.config/gtk-3.0/gtk.css" <<'EOF'
+* {
+  font-family: "Inter", "Noto Sans CJK TC", "Noto Sans CJK JP", "Noto Sans", "DejaVu Sans", sans-serif;
+}
+
+/* 全局清除 WhiteSur-Light 在面板插件/系统托盘上遗留的深黑边框 */
+.xfce4-panel frame,
+.xfce4-panel border,
+.xfce4-panel separator,
+.xfce4-panel widget,
+.xfce4-panel box {
+  border: none;
+  box-shadow: none;
+  background-image: none;
+}
+
+/* 顶部极简浅色菜单栏 (panel-1) */
+#XfcePanelWindow.panel-1,
+window.xfce4-panel.panel-1,
+.xfce4-panel.panel-1,
+.xfce4-panel.background.panel-1 {
+  background-color: #f7f8fa;
+  background-image: none;
+  border: none;
+  border-bottom: 1px solid #e2e5ec;
+  color: #1d1d1f;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.xfce4-panel.panel-1 button {
+  color: #1d1d1f;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 6px;
+  padding: 2px 9px;
+  margin: 2px 2px;
+  min-height: 20px;
+  transition: background-color 140ms ease;
+}
+
+.xfce4-panel.panel-1 button:hover {
+  background-color: rgba(15, 23, 42, 0.06);
+}
+
+.xfce4-panel.panel-1 button:checked,
+.xfce4-panel.panel-1 button:active {
+  background-color: rgba(15, 23, 42, 0.085);
+  color: #0f172a;
+}
+
+#clock-button {
+  font-weight: 500;
+  color: #334155;
+  padding: 2px 10px;
+}
+
+/* 底部原生居中瓷白 Dock (panel-2：纯瓷白底 + 柔和浅灰细描边，无合成器黑角伪影) */
+#XfcePanelWindow.panel-2,
+window.xfce4-panel.panel-2,
+.xfce4-panel.panel-2,
+.xfce4-panel.background.panel-2 {
+  background-color: #f8f9fc;
+  background-image: none;
+  border: 1px solid #e2e6ef;
+  border-bottom: none;
+  border-radius: 0;
+  padding: 4px 12px;
+  box-shadow: none;
+}
+
+.xfce4-panel.panel-2 button {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 11px;
+  padding: 5px 8px;
+  margin: 3px 3px;
+  transition: background-color 120ms ease;
+}
+
+.xfce4-panel.panel-2 button:hover {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
+.xfce4-panel.panel-2 button:active {
+  background-color: rgba(217, 91, 56, 0.16);
+}
+
+XfdesktopIconView.view {
+  background-color: transparent;
+  color: #1d1d1f;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.92), 0 0 6px rgba(255, 255, 255, 0.78);
+  border-radius: 10px;
+}
+
+XfdesktopIconView.view:hover {
+  background-color: rgba(255, 255, 255, 0.55);
+  border-radius: 10px;
+}
+
+XfdesktopIconView.view label,
+XfdesktopIconView.view .label,
+XfdesktopIconView.view.label {
+  color: #1d1d1f;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.95), 0 0 6px rgba(255, 255, 255, 0.85);
+}
+
+XfdesktopIconView.view label:selected,
+XfdesktopIconView.view .label:selected,
+XfdesktopIconView.view.label:selected {
+  color: #111111;
+}
+
+XfdesktopIconView.view:selected,
+XfdesktopIconView.view:active {
+  background-color: rgba(220, 104, 67, 0.22);
+  color: #111111;
+  border-radius: 10px;
+}
+
+menu, .menu {
+  background-color: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 10px;
+  padding: 4px;
+  color: #1d1d1f;
+}
+
+menuitem {
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+
+menuitem:hover {
+  background-color: rgba(217, 91, 56, 0.14);
+  color: #111111;
+}
+EOF
+
+cat > "$H/.config/xfce4/terminal/terminalrc" <<'EOF'
+[Configuration]
+ColorForeground=#1e2028
+ColorBackground=#fafafc
+ColorCursor=#d95b38
+ColorSelectionBackground=#f3d6cb
+ColorPalette=#1e2028;#dc2626;#16a34a;#ca8a04;#2563eb;#9333ea;#0891b2;#64748b;#475569;#ef4444;#22c55e;#eab308;#3b82f6;#a855f7;#06b6d4;#94a3b8
+FontName=Monospace 11
+MiscMenubarDefault=FALSE
+MiscBordersDefault=TRUE
+MiscDefaultGeometry=100x30
+ScrollingBar=TERMINAL_SCROLLBAR_NONE
+EOF
+
+GTK_THEME="Adwaita"
+WM_THEME="Default"
+ICON_THEME="Adwaita"
+CURSOR_THEME="Adwaita"
+UI_FONT="Sans 10.5"
+TITLE_FONT="Sans Bold 10"
+
+[ -d /usr/share/themes/WhiteSur-Light ] && { GTK_THEME="WhiteSur-Light"; WM_THEME="WhiteSur-Light"; }
+if [ -d /usr/share/icons/WhiteSur ]; then
+  ICON_THEME="WhiteSur"
+elif [ -d /usr/share/icons/Papirus-Light ]; then
+  ICON_THEME="Papirus-Light"
+fi
+[ -d /usr/share/icons/WhiteSur-cursors ] && CURSOR_THEME="WhiteSur-cursors"
+if fc-list : family 2>/dev/null | grep -qi "^Inter$"; then
+  UI_FONT="Inter 10"
+  TITLE_FONT="Inter Bold 10"
+fi
+
+cat > "$H/.icons/default/index.theme" <<EOF
+[Icon Theme]
+Inherits=$CURSOR_THEME
+EOF
+
+cat > "$H/.local/share/applications/macdrop.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=MacDrop
+Comment=Files shared between Mac and ClaudeSafe
+Exec=thunar /config/Desktop/MacDrop
+Icon=folder-documents
+Terminal=false
+Categories=Utility;
+EOF
+chmod 644 "$H/.local/share/applications/macdrop.desktop"
+
+cat > "$H/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorscreen" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+        </property>
+      </property>
+      <property name="monitorVNC-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="$WALLPAPER"/>
+        </property>
+      </property>
+    </property>
+  </property>
+  <property name="desktop-icons" type="empty">
+    <property name="use-custom-label-text-color" type="bool" value="true"/>
+    <property name="label-text-color" type="array">
+      <value type="double" value="0.1137"/>
+      <value type="double" value="0.1137"/>
+      <value type="double" value="0.1216"/>
+      <value type="double" value="1.0"/>
+    </property>
+    <property name="icon-size" type="uint" value="44"/>
+    <property name="use-custom-font-size" type="bool" value="true"/>
+    <property name="font-size" type="double" value="10.0"/>
+    <property name="file-icons" type="empty">
+      <property name="show-home" type="bool" value="false"/>
+      <property name="show-filesystem" type="bool" value="false"/>
+      <property name="show-trash" type="bool" value="false"/>
+      <property name="show-removable" type="bool" value="false"/>
+    </property>
+  </property>
+</channel>
+EOF
+
+chown -R "$U:$U" "$H/.config/gtk-3.0" "$H/.config/xfce4" "$H/.icons" "$H/.local/share/applications/macdrop.desktop" 2>/dev/null || true
+
+apply_live() {
+  local live_script="
+    pid=\"\$(pgrep -n xfce4-session 2>/dev/null || true)\"
+    [ -n \"\$pid\" ] || exit 0
+    eval \"\$(tr '\0' '\n' <\"/proc/\$pid/environ\" 2>/dev/null | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS)=' | sed 's/^/export /')\"
+    [ -n \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] || exit 0
+
+    pkill -x plank 2>/dev/null || true
+    pkill -x picom 2>/dev/null || true
+
+    xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s '$GTK_THEME' 2>/dev/null || true
+    xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s '$ICON_THEME' 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gtk/CursorThemeName -n -t string -s '$CURSOR_THEME' 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gtk/CursorThemeSize -n -t int -s 24 2>/dev/null || true
+    xfconf-query -c xsettings -p /Gtk/FontName -n -t string -s '$UI_FONT' 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/theme -n -t string -s '$WM_THEME' 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/title_font -n -t string -s '$TITLE_FONT' 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/button_layout -n -t string -s 'CHM|' 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/title_alignment -n -t string -s 'center' 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/show_dock_shadow -n -t bool -s false 2>/dev/null || true
+
+    xfconf-query -c xfce4-desktop -p /desktop-icons/icon-size -n -t uint -s 44 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/use-custom-font-size -n -t bool -s true 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/font-size -n -t double -s 10.0 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/show-home -n -t bool -s false 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/show-filesystem -n -t bool -s false 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/show-trash -n -t bool -s false 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/show-removable -n -t bool -s false 2>/dev/null || true
+
+    for prop in \$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'last-image\$'); do
+      base=\"\${prop%/last-image}\"
+      xfconf-query -c xfce4-desktop -p \"\$prop\" -s '$WALLPAPER' 2>/dev/null || true
+      xfconf-query -c xfce4-desktop -p \"\${base}/image-style\" -n -t int -s 5 2>/dev/null || true
+    done
+    for mon in monitorscreen monitor0 monitorVNC-0 monitorVirtual-1 monitorDefault; do
+      xfconf-query -c xfce4-desktop -p \"/backdrop/screen0/\${mon}/workspace0/last-image\" -n -t string -s '$WALLPAPER' 2>/dev/null || true
+      xfconf-query -c xfce4-desktop -p \"/backdrop/screen0/\${mon}/workspace0/image-style\" -n -t int -s 5 2>/dev/null || true
+    done
+
+    xfconf-query -c xfce4-desktop -p /desktop-icons/use-custom-label-text-color -n -t bool -s true 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/label-text-color -r 2>/dev/null || true
+    xfconf-query -c xfce4-desktop -p /desktop-icons/label-text-color -n -t double -t double -t double -t double -s 0.1137 -s 0.1137 -s 0.1216 -s 1.0 2>/dev/null || true
+
+    # 精简顶部栏 (panel-1) 插件：移除 pager、右侧用户名(actions/abc)与多余分隔线
+    ids=\"\$(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids 2>/dev/null | tail -n +3 | tr '\n' ' ')\"
+    newids=\"\"
+    for id in \$ids; do
+      kind=\"\$(xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}\" 2>/dev/null || true)\"
+      [ \"\$kind\" = \"pager\" ] && continue
+      [ \"\$kind\" = \"actions\" ] && continue
+      [ \"\$kind\" = \"systray\" ] && continue
+      if [ \"\$kind\" = \"separator\" ]; then
+        exp=\"\$(xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/expand\" 2>/dev/null || echo false)\"
+        [ \"\$exp\" != \"true\" ] && continue
+      fi
+      newids=\"\$newids \$id\"
+    done
+    if [ -n \"\$newids\" ] && [ \"\$(echo \$ids)\" != \"\$(echo \$newids)\" ]; then
+      args=\"\"
+      for id in \$newids; do args=\"\$args -t int -s \$id\"; done
+      xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -a \$args 2>/dev/null || true
+    fi
+
+    xfconf-query -c xfce4-panel -p /panels/panel-1/size -n -t uint -s 28 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-0/size -n -t uint -s 28 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-1/icon-size -n -t uint -s 16 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/dark-mode -n -t bool -s false 2>/dev/null || true
+
+    for id in \$(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids 2>/dev/null | tail -n +3 | tr '\n' ' '); do
+      kind=\"\$(xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}\" 2>/dev/null || true)\"
+      if [ \"\$kind\" = \"applicationsmenu\" ]; then
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/show-button-icon\" -r 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/button-icon\" -n -t string -s 'view-app-grid-symbolic' 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/show-button-title\" -n -t bool -s true 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/button-title\" -n -t string -s '应用' 2>/dev/null || true
+      elif [ \"\$kind\" = \"tasklist\" ]; then
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/show-handle\" -n -t bool -s false 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/flat-buttons\" -n -t bool -s true 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/grouping\" -n -t uint -s 1 2>/dev/null || true
+      elif [ \"\$kind\" = \"clock\" ]; then
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/mode\" -n -t uint -s 2 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/digital-layout\" -n -t uint -s 3 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/digital-time-format\" -n -t string -s '%m/%d  %H:%M' 2>/dev/null || true
+        xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${id}/digital-time-font\" -n -t string -s 'Inter Medium 10' 2>/dev/null || true
+      fi
+    done
+
+    # 配置底部原生居中 Dock (panel-2)：Claude / Browser / Claude Code / MacDrop
+    for idx_file in \"21:com.anthropic.Claude.desktop\" \"22:cage-browser.desktop\" \"23:claude-code.desktop\" \"24:macdrop.desktop\"; do
+      lid=\"\${idx_file%%:*}\"
+      dfile=\"\${idx_file#*:}\"
+      ldir=\"/config/.config/xfce4/panel/launcher-\${lid}\"
+      mkdir -p \"\$ldir\"
+      rm -f \"\$ldir\"/*.desktop 2>/dev/null || true
+      if [ -f \"/config/.local/share/applications/\$dfile\" ]; then
+        cp \"/config/.local/share/applications/\$dfile\" \"\$ldir/\$dfile\"
+      fi
+      xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${lid}\" -n -t string -s 'launcher' 2>/dev/null || true
+      xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${lid}/items\" -r 2>/dev/null || true
+      xfconf-query -c xfce4-panel -p \"/plugins/plugin-\${lid}/items\" -n -a -t string -s \"\$dfile\" 2>/dev/null || true
+    done
+
+    xfconf-query -c xfce4-panel -p /panels -r 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels -n -a -t int -s 1 -t int -s 2 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/position -n -t string -s 'p=10;x=0;y=0' 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/position-locked -n -t bool -s true 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/mode -n -t uint -s 0 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/size -n -t uint -s 54 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/icon-size -n -t uint -s 38 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/length -n -t uint -s 1 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/length-adjust -n -t bool -s true 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/autohide-behavior -n -t uint -s 0 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/disable-struts -n -t bool -s false 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/background-style -n -t uint -s 0 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/nrows -n -t uint -s 1 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/plugin-ids -r 2>/dev/null || true
+    xfconf-query -c xfce4-panel -p /panels/panel-2/plugin-ids -n -a -t int -s 21 -t int -s 22 -t int -s 23 -t int -s 24 2>/dev/null || true
+
+    xfdesktop --quit >/dev/null 2>&1 || true
+    sleep 0.4
+    (xfdesktop >/dev/null 2>&1 &)
+    xfce4-panel -r >/dev/null 2>&1 &
+  "
+  if [ "$(id -un)" = "$U" ]; then
+    bash -c "$live_script" || true
+  else
+    su -s /bin/bash "$U" -c "$live_script" || true
+  fi
+}
+
+if [ "$LIVE_MODE" = "1" ]; then
+  apply_live
+fi
+
+mkdir -p "$H/.config/autostart"
+cat > "$H/.config/autostart/cage-theme-apply.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Apply Desktop Theme
+Exec=/usr/local/bin/cage-theme --live
+X-GNOME-Autostart-enabled=true
+EOF
+chown -R "$U:$U" "$H/.config/autostart" 2>/dev/null || true

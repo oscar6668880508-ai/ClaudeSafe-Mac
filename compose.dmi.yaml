@@ -1,0 +1,5 @@
+# 由 mac/start.command 在检测到 Docker Linux 虚拟机存在 DMI 时自动启用（复制为 compose.override.yaml）
+services:
+  desktop:
+    tmpfs:
+      - /sys/devices/virtual/dmi/id:size=1m,mode=0755

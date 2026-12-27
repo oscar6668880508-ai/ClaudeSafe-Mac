@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 将重算力任务（编译、转码、大项目构建）经受限 SSH 委派给 Mac 宿主机执行
+set -euo pipefail
+
+CONF="/config/.hostrun.conf"
+if [ ! -r "$CONF" ]; then
+  echo "hostrun 尚未初始化。请先在 .env 中设置 ENABLE_HOSTRUN=true，再运行 cage-hostrun-setup --host-user <Mac用户名>" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+. "$CONF"
+
+if [ $# -eq 0 ]; then
+  echo "用法: hostrun <command> [args...]"
+  exit 1
+fi
+
+exec ssh -i "$HOSTRUN_KEY" \
+  -o BatchMode=yes \
+  -o ConnectTimeout=8 \
+  -o StrictHostKeyChecking=accept-new \
+  "${HOSTRUN_USER}@${HOSTRUN_HOST}" \
+  -- "$@"

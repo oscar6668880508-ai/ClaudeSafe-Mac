@@ -1,0 +1,21 @@
+# Secrets & local runtime configs (NEVER commit)
+.env
+.env.*
+!.env.example
+compose.override.yaml
+net/sing-box.json
+net/nodes.json
+instances/
+
+# Build artifacts & caches
+ClaudeSafe.app/
+__pycache__/
+*.pyc
+.build/
+*.bak
+
+# macOS metadata & local agent/report artifacts
+.DS_Store
+.agents/
+skills-lock.json
+*-报告.md

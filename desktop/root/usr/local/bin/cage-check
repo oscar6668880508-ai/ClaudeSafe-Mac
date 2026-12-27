@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# cage-check —— 深度安全隔离与防风控环境自检（带 0-100 综合安全评分）
+# 覆盖维度：出口 IP 一致性 / 分流延迟异常 / IPv6 内核封禁 / DNS 泄露 / 节点时区与语言对齐 /
+#           国内镜像源排查 / 权限最小化 / WiFi&蓝牙&硬件隔离 / 浏览器安全策略 / 环境变量清洗
+# ==============================================================================
+if [ "$(id -u)" != "0" ]; then exec sudo /usr/local/bin/cage-check "$@"; fi
+
+SCORE=100
+deduct() { SCORE=$((SCORE - $1)); [ "$SCORE" -lt 0 ] && SCORE=0; }
+ok()   { printf '  [\033[32mPASS\033[0m] %s\n' "$*"; }
+warn() { printf '  [\033[33mWARN\033[0m] %s\n' "$*"; }
+fail() { printf '  [\033[31mFAIL\033[0m] %s\n' "$*"; }
+hdr()  { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
+
+# 加载当前系统语言/时区配置
+[ -r /etc/profile.d/99-locale.sh ] && . /etc/profile.d/99-locale.sh
+[ -r /config/.geo-state ] && . /config/.geo-state
+
+hdr "1. 网络出口、防分流与延迟检查"
+echo "  DNS 配置         : $(grep -E '^nameserver' /etc/resolv.conf 2>/dev/null | awk '{print $2}' | paste -sd ', ' -)"
+echo "  明文代理环境变量 : ${HTTP_PROXY:-（无，纯透明网关模式）}"
+
+if ip link show tun0 >/dev/null 2>&1; then
+  ok "sing-box TUN (tun0) 透明网关在线"
+else
+  fail "未检测到 tun0 网卡！透明代理未生效"; deduct 35
+fi
+
+ipinfo="$(curl -s -4 -m 8 https://ipinfo.io/json 2>/dev/null || true)"
+EXIT_IP=""
+EXIT_CC=""
+EXIT_TZ=""
+if [ -n "$ipinfo" ]; then
+  EXIT_IP="$(printf '%s' "$ipinfo" | jq -r '.ip // empty' 2>/dev/null || true)"
+  EXIT_CC="$(printf '%s' "$ipinfo" | jq -r '.country // empty' 2>/dev/null || true)"
+  EXIT_CITY="$(printf '%s' "$ipinfo" | jq -r '.city // empty' 2>/dev/null || true)"
+  EXIT_TZ="$(printf '%s' "$ipinfo" | jq -r '.timezone // empty' 2>/dev/null || true)"
+  if [ "$EXIT_CC" = "CN" ]; then
+    fail "海外探测出口为中国大陆 IP: ${EXIT_IP}！请立即切换代理为全局模式！"; deduct 40
+  elif [ -n "$EXIT_IP" ]; then
+    ok "海外出口 IP: ${EXIT_IP} | ${EXIT_CITY}, ${EXIT_CC} | 时区: ${EXIT_TZ}"
+  else
+    warn "ipinfo.io 返回异常"; deduct 10
+  fi
+else
+  fail "无法访问 ipinfo.io（代理可能已断开，Kill-Switch 生效中）"; deduct 20
+fi
+
+# 检查国内测速站点出口 IP（验证是否误开了分流直连或防分流护盾是否生效）
+cnip="$(curl -s -4 -m 6 https://myip.ipip.net 2>/dev/null || true)"
+if [ -n "$cnip" ]; then
+  if [ -n "$EXIT_IP" ] && printf '%s' "$cnip" | grep -qF "$EXIT_IP"; then
+    ok "国内域名测速出口与海外出口完全一致（纯全局 / 容器直连海外节点）: ${cnip}"
+  else
+    fail "国内域名出口与海外出口不一致！发生分流直连泄露: ${cnip}"; deduct 25
+  fi
+else
+  if [ -n "$EXIT_IP" ]; then
+    ok "防分流泄露护盾生效：国内探测域名已被容器网关直接拦截（宿主机可安心保持分流，零国内 IP 与低延迟泄露）"
+  else
+    warn "网络不可达（Kill-Switch 生效中）"
+  fi
+fi
+
+hdr "2. IPv6 彻底封禁检查"
+v6_disabled="$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo 0)"
+if [ "$v6_disabled" = "1" ]; then
+  ok "内核级 IPv6 已彻底关闭 (disable_ipv6=1)"
+else
+  fail "内核 IPv6 未关闭！存在国内运营商 IPv6 前缀泄露风险"; deduct 20
+fi
+if curl -s -6 -m 3 https://api64.ipify.org >/dev/null 2>&1; then
+  fail "IPv6 竟然可出网！请检查 compose.yaml sysctls"; deduct 25
+else
+  ok "IPv6 出网探测被完全阻断"
+fi
+
+hdr "3. 节点时区与语言自动适配一致性"
+SYS_TZ="$(cat /etc/timezone 2>/dev/null || echo unknown)"
+CHROME_LOC="$(jq -r '.ApplicationLocaleValue // "unknown"' /etc/opt/chrome/policies/managed/managed_policies.json 2>/dev/null || echo unknown)"
+echo "  系统时区 /etc/timezone : ${SYS_TZ}"
+echo "  系统时间 date          : $(date)"
+echo "  系统语言 LANG          : ${LANG:-未设置}"
+echo "  Chrome 托管策略语言     : ${CHROME_LOC}"
+
+if [ -f /run/cage-geo-alert ]; then
+  fail "存在地域告警: $(cat /run/cage-geo-alert)"; deduct 30
+fi
+if [ -n "$EXIT_TZ" ]; then
+  if [ "$SYS_TZ" = "$EXIT_TZ" ]; then
+    ok "系统时区 (${SYS_TZ}) 与代理出口节点时区 (${EXIT_TZ}) 100% 一致"
+  else
+    warn "系统时区 (${SYS_TZ}) 与当前节点时区 (${EXIT_TZ}) 不一致！请运行 cage-sync-geo 或双击桌面「Sync Node Geo」"; deduct 15
+  fi
+fi
+
+hdr "4. 浏览器防泄露策略检查"
+POLICY="/etc/opt/chrome/policies/managed/managed_policies.json"
+if [ -f "$POLICY" ]; then
+  webrtc="$(jq -r '.WebRtcIPHandling // empty' "$POLICY")"
+  quic="$(jq -r '.QuicAllowed' "$POLICY")"
+  doh="$(jq -r '.DnsOverHttpsMode // empty' "$POLICY")"
+  [ "$webrtc" = "disable_non_proxied_udp" ] && ok "Chrome WebRTC 非代理 UDP 已禁用" || { warn "WebRTC 策略未锁定"; deduct 5; }
+  [ "$quic" = "false" ] && ok "Chrome QUIC (UDP) 已禁用" || { warn "QUIC 未禁用"; deduct 5; }
+  [ "$doh" = "off" ] && ok "Chrome 内置 DoH 已关闭（统一走 sing-box 远端 DoH）" || { warn "Chrome DoH 未关闭"; deduct 5; }
+else
+  fail "缺少 Chrome 托管策略文件"; deduct 10
+fi
+
+hdr "5. 国内镜像源与中文输入法残留检查"
+mirror_hit="$(grep -rnE 'aliyun|tsinghua|ustc|tencent|huaweicloud|npmmirror|taobao\.org' \
+  /etc/apt/sources.list /etc/apt/sources.list.d /config/.npmrc /config/.pip /config/.config/pip /config/.gitconfig 2>/dev/null || true)"
+if [ -z "$mirror_hit" ]; then
+  ok "未发现阿里/清华/腾讯等国内镜像源配置"
+else
+  fail "检测到国内镜像源残留："; printf '%s\n' "$mirror_hit" | sed 's/^/    /'; deduct 15
+fi
+
+if dpkg -l 2>/dev/null | grep -qiE 'fcitx|ibus-pinyin|ibus-libpinyin'; then
+  warn "检测到东亚输入法软件包残留"; deduct 5
+else
+  ok "零中文输入法软件包与后台进程（仅轻量 im-sync 模块）"
+fi
+
+hdr "6. 硬件、无线网络、权限与身份隔离"
+echo "  主机名           : $(hostname)"
+echo "  machine-id       : $(cat /etc/machine-id 2>/dev/null)"
+for i in /sys/class/net/*; do
+  n="$(basename "$i")"
+  printf '  网卡 %-10s  : %s\n' "$n" "$(cat "$i/address" 2>/dev/null)"
+done
+
+if ls -d /sys/class/net/*/wireless >/dev/null 2>&1 || grep -q ':' /proc/net/wireless 2>/dev/null; then
+  fail "检测到无线网卡 (WiFi)"; deduct 15
+else
+  ok "无 WiFi 网卡（完全屏蔽宿主机周围 WiFi 列表）"
+fi
+
+if [ -d /sys/class/bluetooth ] && [ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ]; then
+  fail "检测到蓝牙设备"; deduct 15
+else
+  ok "无蓝牙设备（完全屏蔽中文蓝牙外设名）"
+fi
+
+bnd=$(( 16#$(awk '/^CapBnd/{print $2}' /proc/self/status) ))
+(( bnd >> 12 & 1 )) && { fail "desktop 容器拥有 NET_ADMIN！"; deduct 20; } || ok "无 NET_ADMIN 能力（容器内无法改路由或绕过代理）"
+(( bnd >> 13 & 1 )) && { warn "desktop 容器拥有 NET_RAW"; deduct 5; } || ok "无 NET_RAW 能力（禁止原始套接字探测）"
+(( bnd >> 21 & 1 )) && { fail "desktop 容器拥有 SYS_ADMIN！"; deduct 20; } || ok "无 SYS_ADMIN 能力"
+(( bnd >> 25 & 1 )) && { warn "desktop 容器拥有 SYS_TIME"; deduct 5; } || ok "无 SYS_TIME 能力"
+
+if [ -s /config/.identity ]; then
+  ok "已生成独立持久化硬件身份: $(. /config/.identity; echo "$VENDOR / $PRODUCT")"
+else
+  warn "缺少 /config/.identity"; deduct 5
+fi
+
+# 检查宿主机用户名路径泄露
+host_leak="$(awk '{print $4" -> "$5}' /proc/self/mountinfo | grep -E '/Users/|/home/' | grep -vE ' /(workspace/|skills )' || true)"
+if [ -z "$host_leak" ]; then
+  ok "挂载表未发现异常宿主机路径暴露"
+else
+  warn "挂载表包含宿主机路径："; printf '%s\n' "$host_leak" | sed 's/^/    /'
+fi
+
+# 检查桌面会话环境变量清洗
+sess="$(ps -eo pid,args | awk '$2 == "/usr/bin/xfce4-session" { print $1; exit }')"
+if [ -n "$sess" ]; then
+  sess_user="$(ps -o user= -p "$sess" | tr -d ' ')"
+  env_leak="$(su -s /bin/sh "$sess_user" -c "cat /proc/$sess/environ" 2>/dev/null | tr '\0' '\n' | grep -E '^(BOX_|HOST_|GEO_|SELKIES_(ENCODER|VIDEO|ALLOWED)|PASSWORD=|CUSTOM_USER=|LSIO_)' | cut -d= -f1 | paste -sd ' ' -)"
+  if [ -z "$env_leak" ]; then
+    ok "桌面会话环境变量已完全清洗（无密码/容器配置泄露）"
+  else
+    warn "桌面会话环境变量存在残留: ${env_leak}"; deduct 10
+  fi
+fi
+
+echo
+echo "============================================================"
+if [ "$SCORE" -ge 90 ]; then
+  printf '  综合环境纯净度评分：\033[32m%d / 100（安全，适合登录与使用 Claude）\033[0m\n' "$SCORE"
+elif [ "$SCORE" -ge 70 ]; then
+  printf '  综合环境纯净度评分：\033[33m%d / 100（存在警告项，建议修复后再操作）\033[0m\n' "$SCORE"
+else
+  printf '  综合环境纯净度评分：\033[31m%d / 100（高危！请勿在此环境下登录账号）\033[0m\n' "$SCORE"
+fi
+echo "============================================================"

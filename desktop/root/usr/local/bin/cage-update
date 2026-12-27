@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# 一键升级 Claude Desktop、Claude Code CLI 与 Google Chrome / Chromium
+set -euo pipefail
+
+if [ "$(id -u)" != "0" ]; then exec sudo /usr/local/bin/cage-update "$@"; fi
+
+echo "== 1. 更新 apt 软件源与 Claude Desktop / 浏览器 =="
+apt-get update
+PKGS="claude-desktop"
+if dpkg -s google-chrome-stable >/dev/null 2>&1; then
+  PKGS="$PKGS google-chrome-stable"
+elif dpkg -s chromium >/dev/null 2>&1; then
+  PKGS="$PKGS chromium"
+fi
+DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade --no-install-recommends $PKGS || true
+
+echo
+echo "== 2. 更新 Claude Code CLI =="
+if [ -x /config/.local/bin/claude ]; then
+  su -s /bin/bash abc -c 'HOME=/config /config/.local/bin/claude update' || true
+else
+  su -s /bin/bash abc -c 'HOME=/config bash -c "curl -fsSL https://claude.ai/install.sh | bash"' || true
+fi
+
+echo
+echo "== 3. 刷新桌面启动器 =="
+/usr/local/bin/cage-launchers
+echo "全部组件检查/升级完成。"

@@ -1,0 +1,6 @@
+#!/usr/bin/with-contenv bash
+# 容器启动阶段自动适配代理节点时区与语言
+/usr/local/bin/cage-sync-geo --boot
+
+# 清理残留 apt 代理与国内镜像源配置（防止国内源特征泄露）
+rm -f /etc/apt/apt.conf.d/99proxy

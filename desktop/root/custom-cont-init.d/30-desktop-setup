@@ -1,0 +1,113 @@
+#!/usr/bin/with-contenv bash
+# ==============================================================================
+# 桌面环境初始化：最小权限 sudo、Claude Code、启动器、密钥环自动解锁、Retina HiDPI
+# ==============================================================================
+U=abc
+H=/config
+
+# 1) 最小权限 sudo（安全升级：默认仅放行运维白名单脚本，不开放免密 ALL）
+ALLOW_FULL="${ALLOW_FULL_SUDO:-false}"
+if [ "$ALLOW_FULL" = "true" ]; then
+  cat > /etc/sudoers.d/90-cage <<'EOF'
+Defaults env_keep += "TZ LANG LC_ALL LANGUAGE"
+abc ALL=(ALL) NOPASSWD:ALL
+EOF
+else
+  cat > /etc/sudoers.d/90-cage <<'EOF'
+Defaults env_keep += "TZ LANG LC_ALL LANGUAGE"
+abc ALL=(root) NOPASSWD: /usr/local/bin/cage-check, /usr/local/bin/cage-update, /usr/local/bin/cage-sync-geo, /usr/local/bin/cage-launchers
+EOF
+fi
+chmod 440 /etc/sudoers.d/90-cage
+
+# 2) Claude Code 原生安装（放后台执行，绝不阻塞 Selkies 3000 端口就绪！）
+if [ ! -x "$H/.local/bin/claude" ]; then
+  echo "[setup] 后台静默安装 Claude Code CLI（不阻塞桌面启动）..."
+  (
+    s6-setuidgid "$U" env HOME="$H" bash -c 'curl -fsSL --max-time 60 https://claude.ai/install.sh | bash' \
+      >/tmp/claude-code-install.log 2>&1 || true
+  ) &
+fi
+grep -q '.local/bin' "$H/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$H/.bashrc"
+grep -q '.local/bin' "$H/.profile" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$H/.profile"
+grep -q '99-locale.sh' "$H/.bashrc" 2>/dev/null || echo '[ -r /etc/profile.d/99-locale.sh ] && . /etc/profile.d/99-locale.sh' >> "$H/.bashrc"
+
+# 3) 生成带动态节点语言参数的桌面启动器 + 应用现代暗色桌面美化主题
+/usr/local/bin/cage-launchers
+[ -x /usr/local/bin/cage-theme ] && /usr/local/bin/cage-theme
+
+# 4) 配置 XFCE 自启动项（空密码自动解锁密钥环、信任图标、预占 X11 保留键码、自适应窗口重绘）
+mkdir -p "$H/.config/autostart"
+cat > "$H/.config/autostart/gnome-keyring-unlock.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Keyring Unlock
+Exec=sh -c 'printf "" | gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11'
+X-GNOME-Autostart-enabled=true
+EOF
+
+cat > "$H/.config/autostart/trust-desktop-launchers.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Trust Desktop Launchers
+Exec=bash -c 'trust() { for f in /config/Desktop/*.desktop /config/.local/share/applications/*.desktop; do [ -f "$f" ] || continue; sum="$(sha256sum "$f" | awk "{print \$1}")"; gio set -t string "$f" metadata::xfce-exe-checksum "$sum" 2>/dev/null || true; done; }; trust; sleep 2; trust'
+X-GNOME-Autostart-enabled=true
+EOF
+
+cat > "$H/.config/autostart/x11-reserve-keycodes.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Reserve Keycodes
+Exec=bash -c 'xmodmap -e "keycode 8 = VoidSymbol" -e "keycode 93 = VoidSymbol" -e "keycode 197 = VoidSymbol" -e "keycode 202 = VoidSymbol" 2>/dev/null || true'
+X-GNOME-Autostart-enabled=true
+EOF
+
+cat > "$H/.config/autostart/desktop-resize.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Desktop Resize
+Exec=/usr/local/bin/cage-resize-watch
+X-GNOME-Autostart-enabled=true
+EOF
+
+# 5) 针对 macOS Retina 统一设置 XFCE HiDPI 缩放
+SCALE="${GDK_SCALE:-2}"
+XSETTINGS="$H/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+XFWM4="$H/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+if [ -f "$XSETTINGS" ]; then
+  CUR_SZ=24; [ "$SCALE" = "2" ] && CUR_SZ=48
+  sed -i -E \
+    -e 's/(name="DPI" type="int" value=)"[0-9]+"/\1"96"/' \
+    -e "s/(name=\"CursorThemeSize\" type=\"int\" value=)\"[0-9]+\"/\1\"${CUR_SZ}\"/" \
+    -e "s|<property name=\"WindowScalingFactor\"[^>]*/>|<property name=\"WindowScalingFactor\" type=\"int\" value=\"${SCALE}\"/>|" \
+    "$XSETTINGS"
+fi
+if [ -f "$XFWM4" ]; then
+  WM_THEME="Default"; [ "$SCALE" = "2" ] && WM_THEME="Default-xhdpi"
+  sed -i -E "s|(name=\"theme\" type=\"string\" value=)\"[^\"]+\"|\1\"${WM_THEME}\"|" "$XFWM4"
+fi
+# 持久化关闭 xfwm4 合成器（会话启动时即生效，避免 Plank 撑满整屏宽后在 Dock 后面画出黑条）
+if [ -f "$XFWM4" ]; then
+  if grep -q 'name="use_compositing"' "$XFWM4"; then
+    sed -i -E 's|(name="use_compositing" type="bool" value=)"[^"]+"|\1"false"|' "$XFWM4"
+  else
+    sed -i -E 's#</channel>#  <property name="use_compositing" type="bool" value="false"/>\n</channel>#' "$XFWM4"
+  fi
+fi
+# 不让系统自带的 picom 自启动项接管合成
+mkdir -p "$H/.config/autostart"
+cat > "$H/.config/autostart/picom.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=picom
+Exec=picom
+Hidden=true
+EOF
+chown "$U:$U" "$H/.config/autostart/picom.desktop" 2>/dev/null || true
+
+chown -R "$U:$U" "$H/.config" "$H/.local" "$H/.bashrc" "$H/.profile" "$H/Desktop" 2>/dev/null || true
+
+# dconf 缓存目录必须归桌面用户所有，否则 Plank/gsettings 报 dconf 写权限拒绝
+mkdir -p "$H/.cache/dconf"
+chown -R "$U:$U" "$H/.cache/dconf" 2>/dev/null || true
+chmod 700 "$H/.cache/dconf" 2>/dev/null || true

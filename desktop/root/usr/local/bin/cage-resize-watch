@@ -1,0 +1,11 @@
+#!/bin/bash
+# 监听 X11 屏幕分辨率变化，自动刷新 XFCE 桌面避免拖拽窗口后出现黑边
+last=""
+while true; do
+  cur="$(xrandr 2>/dev/null | awk '/\*/{print $1; exit}')"
+  if [ -n "$cur" ] && [ "$cur" != "$last" ]; then
+    last="$cur"
+    xfdesktop --reload >/dev/null 2>&1 || true
+  fi
+  sleep 2
+done

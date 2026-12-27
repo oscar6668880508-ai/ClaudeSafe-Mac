@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# cage-sync-geo —— 自动适配代理节点的时区与语言
+# 功能：
+#   1. 通过透明代理出口 (tun0) 探测当前节点的 IP、国家/地区与 IANA 时区
+#   2. 安全防线：若检测到出口为中国大陆 (CN)，立即拦截并发出严重告警
+#   3. 根据 GEO_LANG_MODE (auto / english / manual) 自动映射系统 Locale 与浏览器语言
+#   4. 同步写入：/etc/localtime、/etc/timezone、/etc/default/locale、/etc/environment、
+#      /etc/profile.d/99-locale.sh、s6 容器环境、Chrome/Chromium 托管策略、
+#      Chrome Preferences、桌面快捷方式 (--lang=...)，并持久化至 /config/.geo-state
+# ==============================================================================
+set -euo pipefail
+
+if [ "$(id -u)" != "0" ]; then
+  exec sudo /usr/local/bin/cage-sync-geo "$@"
+fi
+
+BOOT_MODE=0
+RESTART_APPS=0
+for arg in "$@"; do
+  case "$arg" in
+    --boot) BOOT_MODE=1 ;;
+    --restart-apps) RESTART_APPS=1 ;;
+  esac
+done
+
+STATE_FILE="/config/.geo-state"
+ALERT_FILE="/run/cage-geo-alert"
+GEO_AUTO_SYNC="${GEO_AUTO_SYNC:-$(cat /run/s6/container_environment/GEO_AUTO_SYNC 2>/dev/null || echo true)}"
+GEO_LANG_MODE="${GEO_LANG_MODE:-$(cat /run/s6/container_environment/GEO_LANG_MODE 2>/dev/null || echo auto)}"
+MANUAL_TZ="${MANUAL_TZ:-$(cat /run/s6/container_environment/MANUAL_TZ 2>/dev/null || echo America/Los_Angeles)}"
+MANUAL_LANG="${MANUAL_LANG:-$(cat /run/s6/container_environment/MANUAL_LANG 2>/dev/null || echo en_US.UTF-8)}"
+
+rm -f "$ALERT_FILE"
+
+# 等待 tun0 网卡就绪（防止容器刚启动时网络命名空间尚未拉起 TUN）
+wait_tun() {
+  local i
+  for i in $(seq 1 15); do
+    ip link show tun0 >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# 按国家代码与模式映射语言参数：输出 "POSIX_LOCALE|CHROME_LANG|ACCEPT_LANG|LANGUAGE_ENV"
+map_country_locale() {
+  local cc="$1" mode="$2"
+  if [ "$mode" = "english" ]; then
+    case "$cc" in
+      GB|UK) echo "en_GB.UTF-8|en-GB|en-GB,en|en_GB:en" ;;
+      CA)    echo "en_CA.UTF-8|en-CA|en-CA,en|en_CA:en" ;;
+      AU)    echo "en_AU.UTF-8|en-AU|en-AU,en|en_AU:en" ;;
+      SG)    echo "en_SG.UTF-8|en-SG|en-SG,en|en_SG:en" ;;
+      IE)    echo "en_IE.UTF-8|en-IE|en-IE,en|en_IE:en" ;;
+      *)     echo "en_US.UTF-8|en-US|en-US,en|en_US:en" ;;
+    esac
+    return 0
+  fi
+
+  case "$cc" in
+    US)    echo "en_US.UTF-8|en-US|en-US,en|en_US:en" ;;
+    GB|UK) echo "en_GB.UTF-8|en-GB|en-GB,en|en_GB:en" ;;
+    CA)    echo "en_CA.UTF-8|en-CA|en-CA,en|en_CA:en" ;;
+    AU)    echo "en_AU.UTF-8|en-AU|en-AU,en|en_AU:en" ;;
+    SG)    echo "en_SG.UTF-8|en-SG|en-SG,en|en_SG:en" ;;
+    IE)    echo "en_IE.UTF-8|en-IE|en-IE,en|en_IE:en" ;;
+    JP)    echo "ja_JP.UTF-8|ja|ja-JP,ja,en-US,en|ja_JP:ja:en_US:en" ;;
+    KR)    echo "ko_KR.UTF-8|ko|ko-KR,ko,en-US,en|ko_KR:ko:en_US:en" ;;
+    DE|AT) echo "de_DE.UTF-8|de|de-DE,de,en-US,en|de_DE:de:en_US:en" ;;
+    FR)    echo "fr_FR.UTF-8|fr|fr-FR,fr,en-US,en|fr_FR:fr:en_US:en" ;;
+    NL)    echo "nl_NL.UTF-8|nl|nl-NL,nl,en-US,en|nl_NL:nl:en_US:en" ;;
+    ES)    echo "es_ES.UTF-8|es|es-ES,es,en-US,en|es_ES:es:en_US:en" ;;
+    IT)    echo "it_IT.UTF-8|it|it-IT,it,en-US,en|it_IT:it:en_US:en" ;;
+    BR)    echo "pt_BR.UTF-8|pt-BR|pt-BR,pt,en-US,en|pt_BR:pt:en_US:en" ;;
+    TW)    echo "zh_TW.UTF-8|zh-TW|zh-TW,zh,en-US,en|zh_TW:zh:en_US:en" ;;
+    *)     echo "en_US.UTF-8|en-US|en-US,en|en_US:en" ;;
+  esac
+}
+
+# 将手动指定的 POSIX Locale 转为完整四元组
+manual_to_quad() {
+  local loc="$1" base chrome
+  base="${loc%%.*}"
+  chrome="${base/_/-}"
+  echo "${loc}|${chrome}|${chrome},${base%%_*},en-US,en|${base}:en_US:en"
+}
+
+# 通过出口代理依次尝试多个 GeoIP 源
+probe_geo() {
+  local json ip cc city tz
+
+  # 源 1: ipinfo.io
+  json="$(curl -fsSL -4 --max-time 7 https://ipinfo.io/json 2>/dev/null || true)"
+  if [ -n "$json" ]; then
+    ip="$(printf '%s' "$json" | jq -r '.ip // empty' 2>/dev/null || true)"
+    cc="$(printf '%s' "$json" | jq -r '.country // empty' 2>/dev/null || true)"
+    city="$(printf '%s' "$json" | jq -r '.city // empty' 2>/dev/null || true)"
+    tz="$(printf '%s' "$json" | jq -r '.timezone // empty' 2>/dev/null || true)"
+    if [ -n "$cc" ] && [ -n "$tz" ]; then
+      printf '%s|%s|%s|%s\n' "$ip" "$cc" "$city" "$tz"
+      return 0
+    fi
+  fi
+
+  # 源 2: ipapi.co
+  json="$(curl -fsSL -4 --max-time 7 https://ipapi.co/json/ 2>/dev/null || true)"
+  if [ -n "$json" ]; then
+    ip="$(printf '%s' "$json" | jq -r '.ip // empty' 2>/dev/null || true)"
+    cc="$(printf '%s' "$json" | jq -r '.country_code // empty' 2>/dev/null || true)"
+    city="$(printf '%s' "$json" | jq -r '.city // empty' 2>/dev/null || true)"
+    tz="$(printf '%s' "$json" | jq -r '.timezone // empty' 2>/dev/null || true)"
+    if [ -n "$cc" ] && [ -n "$tz" ]; then
+      printf '%s|%s|%s|%s\n' "$ip" "$cc" "$city" "$tz"
+      return 0
+    fi
+  fi
+
+  # 源 3: api.ip.sb
+  json="$(curl -fsSL -4 --max-time 7 https://api.ip.sb/geoip 2>/dev/null || true)"
+  if [ -n "$json" ]; then
+    ip="$(printf '%s' "$json" | jq -r '.ip // empty' 2>/dev/null || true)"
+    cc="$(printf '%s' "$json" | jq -r '.country_code // empty' 2>/dev/null || true)"
+    city="$(printf '%s' "$json" | jq -r '.city // empty' 2>/dev/null || true)"
+    tz="$(printf '%s' "$json" | jq -r '.timezone // empty' 2>/dev/null || true)"
+    if [ -n "$cc" ] && [ -n "$tz" ]; then
+      printf '%s|%s|%s|%s\n' "$ip" "$cc" "$city" "$tz"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+GEO_IP="unknown"
+GEO_COUNTRY="US"
+GEO_CITY="Los Angeles"
+GEO_TZ="$MANUAL_TZ"
+GEO_SOURCE="manual"
+
+if [ "$GEO_AUTO_SYNC" = "true" ] && [ "$GEO_LANG_MODE" != "manual" ]; then
+  wait_tun || true
+  if res="$(probe_geo)"; then
+    IFS='|' read -r p_ip p_cc p_city p_tz <<<"$res"
+    p_cc="$(printf '%s' "$p_cc" | tr '[:lower:]' '[:upper:]')"
+
+    # 安全红线：严禁将不受支持的高危风控地区 (CN/HK/MO/RU/BY/IR/KP/SY/CU) 或非法时区同步进容器
+    case "$p_cc" in
+      CN|HK|MO|RU|BY|IR|KP|SY|CU)
+        echo "BLOCKED_EXIT_DETECTED:${p_cc}:${p_ip}" > "$ALERT_FILE"
+        echo "[geo-sync] [严重告警] 检测到当前出口 IP (${p_ip}) 位于高危不支持地区 (${p_cc})！" >&2
+        echo "[geo-sync] 已拒绝同步 ${p_cc} 时区/语言。请立刻检查节点配置并切换至受支持地区的海外独享节点！" >&2
+        # 回退到上次有效记录或手动安全兜底
+        if [ -f "$STATE_FILE" ]; then
+          # shellcheck disable=SC1090
+          . "$STATE_FILE"
+          GEO_SOURCE="fallback-cached"
+        else
+          GEO_TZ="$MANUAL_TZ"
+          GEO_COUNTRY="US"
+          GEO_SOURCE="fallback-manual"
+        fi
+        ;;
+      *)
+        if [ -f "/usr/share/zoneinfo/${p_tz}" ]; then
+          GEO_IP="$p_ip"
+          GEO_COUNTRY="$p_cc"
+          GEO_CITY="${p_city:-Unknown}"
+          GEO_TZ="$p_tz"
+          GEO_SOURCE="auto-live"
+        else
+          echo "[geo-sync] 警告：节点返回未知时区 '${p_tz}'，回退至缓存/默认值" >&2
+          if [ -f "$STATE_FILE" ]; then
+            # shellcheck disable=SC1090
+            . "$STATE_FILE"
+            GEO_SOURCE="fallback-cached"
+          fi
+        fi
+        ;;
+    esac
+  else
+    echo "[geo-sync] 提示：当前无法连通 GeoIP 服务（可能代理暂时中断），尝试沿用上次有效配置..." >&2
+    if [ -f "$STATE_FILE" ]; then
+      # shellcheck disable=SC1090
+      . "$STATE_FILE"
+      GEO_SOURCE="fallback-cached"
+    else
+      GEO_SOURCE="fallback-manual"
+    fi
+  fi
+fi
+
+# 计算目标 Locale 四元组
+if [ "$GEO_AUTO_SYNC" != "true" ] || [ "$GEO_LANG_MODE" = "manual" ]; then
+  QUAD="$(manual_to_quad "$MANUAL_LANG")"
+else
+  QUAD="$(map_country_locale "$GEO_COUNTRY" "$GEO_LANG_MODE")"
+fi
+IFS='|' read -r GEO_LOCALE GEO_CHROME_LANG GEO_ACCEPT_LANG GEO_LANGUAGE_ENV <<<"$QUAD"
+
+# 若目标 Locale 尚未在系统中生成，动态生成一次
+if ! locale -a 2>/dev/null | grep -qi "^${GEO_LOCALE%.UTF-8}\.utf8$"; then
+  sed -i "s/^# *${GEO_LOCALE} UTF-8/${GEO_LOCALE} UTF-8/" /etc/locale.gen 2>/dev/null || true
+  locale-gen "$GEO_LOCALE" >/dev/null 2>&1 || true
+fi
+
+# 1) 应用系统时区与系统 Locale
+ln -snf "/usr/share/zoneinfo/${GEO_TZ}" /etc/localtime
+chmod 644 /etc/timezone /etc/default/locale 2>/dev/null || true
+printf '%s\n' "$GEO_TZ" > /etc/timezone
+cat > /etc/default/locale <<EOF
+LANG=${GEO_LOCALE}
+LC_ALL=${GEO_LOCALE}
+LANGUAGE=${GEO_LANGUAGE_ENV}
+EOF
+chmod 444 /etc/timezone /etc/default/locale
+
+cat > /etc/profile.d/99-locale.sh <<EOF
+export TZ="${GEO_TZ}"
+export LANG="${GEO_LOCALE}"
+export LC_ALL="${GEO_LOCALE}"
+export LANGUAGE="${GEO_LANGUAGE_ENV}"
+EOF
+chmod 644 /etc/profile.d/99-locale.sh
+
+cat > /etc/environment <<EOF
+TZ="${GEO_TZ}"
+LANG="${GEO_LOCALE}"
+LC_ALL="${GEO_LOCALE}"
+LANGUAGE="${GEO_LANGUAGE_ENV}"
+EOF
+chmod 644 /etc/environment
+
+# 2) 同步写入 s6 容器环境变量（确保 XFCE / Selkies 子进程继承最新时区与语言）
+if [ -d /run/s6/container_environment ]; then
+  printf '%s' "$GEO_TZ" > /run/s6/container_environment/TZ
+  printf '%s' "$GEO_LOCALE" > /run/s6/container_environment/LANG
+  printf '%s' "$GEO_LOCALE" > /run/s6/container_environment/LC_ALL
+  printf '%s' "$GEO_LANGUAGE_ENV" > /run/s6/container_environment/LANGUAGE
+fi
+
+# 3) 生成强安全 Chrome & Chromium 托管策略（锁定语言 + 禁偏好同步 + 禁 WebRTC 非代理 UDP + 禁 QUIC + 禁浏览器自带 DoH）
+IFS=',' read -r -a LANG_ARR <<<"$GEO_ACCEPT_LANG"
+FORCED_JSON="$(printf '%s\n' "${LANG_ARR[@]}" | jq -R . | jq -s .)"
+
+POLICY_JSON="$(jq -n \
+  --arg app_loc "$GEO_CHROME_LANG" \
+  --argjson forced "$FORCED_JSON" \
+  --arg spell "$GEO_CHROME_LANG" \
+  '{
+    "ApplicationLocaleValue": $app_loc,
+    "ForcedLanguages": $forced,
+    "SpellcheckLanguage": [$spell],
+    "SyncTypesListDisabled": ["preferences"],
+    "WebRtcIPHandling": "disable_non_proxied_udp",
+    "QuicAllowed": false,
+    "DnsOverHttpsMode": "off",
+    "MetricsReportingEnabled": false,
+    "UrlKeyedAnonymizedDataCollectionEnabled": false,
+    "PrivacySandboxPromptEnabled": false,
+    "PrivacySandboxAdTopicsEnabled": false,
+    "PrivacySandboxSiteEnabledAdsEnabled": false,
+    "PrivacySandboxAdMeasurementEnabled": false,
+    "BlockThirdPartyCookies": true,
+    "DefaultSensorsSetting": 2,
+    "DefaultWebUsbGuardSetting": 2,
+    "DefaultSerialGuardSetting": 2,
+    "DefaultWebHidGuardSetting": 2,
+    "DefaultLocalFontsSetting": 2,
+    "DefaultWindowManagementSetting": 2,
+    "ExtensionInstallForcelist": [
+      "fcoeoabgfenejglbffodgkkbkcdhcgfn;https://clients2.google.com/service/update2/crx"
+    ]
+  }')"
+
+for pdir in /etc/opt/chrome/policies/managed /etc/chromium/policies/managed; do
+  mkdir -p "$pdir"
+  printf '%s\n' "$POLICY_JSON" > "${pdir}/managed_policies.json"
+  chmod 444 "${pdir}/managed_policies.json"
+done
+
+# 4) 同步修正 Chrome / Chromium 用户 Preferences（清除账号同步可能带入的 zh-CN 痕迹）
+for prefs in /config/.config/google-chrome/Default/Preferences /config/.config/chromium/Default/Preferences; do
+  if [ -f "$prefs" ]; then
+    tmp_p="$(mktemp)"
+    if jq \
+      --arg acc "$GEO_ACCEPT_LANG" \
+      --arg sp "$GEO_CHROME_LANG" \
+      '.intl.accept_languages = $acc
+       | .intl.selected_languages = $acc
+       | .spellcheck.dictionaries = [$sp]
+       | del(.account_values.intl, .account_values.translate_recent_target, .account_values.translate_recent_targets, .translate_blocked_languages, .translate_recent_target)' \
+      "$prefs" > "$tmp_p" 2>/dev/null; then
+      mv "$tmp_p" "$prefs"
+      chown 1000:1000 "$prefs" 2>/dev/null || true
+    else
+      rm -f "$tmp_p"
+    fi
+  fi
+done
+
+# 5) 持久化状态文件（供启动器、自检工具与断网兜底读取）
+mkdir -p /config
+cat > "$STATE_FILE" <<EOF
+GEO_IP=$(printf '%q' "$GEO_IP")
+GEO_COUNTRY=$(printf '%q' "$GEO_COUNTRY")
+GEO_CITY=$(printf '%q' "$GEO_CITY")
+GEO_TZ=$(printf '%q' "$GEO_TZ")
+GEO_LOCALE=$(printf '%q' "$GEO_LOCALE")
+GEO_CHROME_LANG=$(printf '%q' "$GEO_CHROME_LANG")
+GEO_ACCEPT_LANG=$(printf '%q' "$GEO_ACCEPT_LANG")
+GEO_LANGUAGE_ENV=$(printf '%q' "$GEO_LANGUAGE_ENV")
+GEO_SOURCE=$(printf '%q' "$GEO_SOURCE")
+GEO_UPDATED_AT=$(printf '%q' "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+EOF
+chmod 644 "$STATE_FILE"
+
+# 6) 重新生成桌面快捷方式（更新 --lang 参数）
+if [ "$BOOT_MODE" = "0" ] && [ -x /usr/local/bin/cage-launchers ]; then
+  /usr/local/bin/cage-launchers
+fi
+
+echo "[geo-sync] 已同步节点环境 (${GEO_SOURCE})："
+echo "           出口 IP : ${GEO_IP} (${GEO_CITY}, ${GEO_COUNTRY})"
+echo "           时区 TZ : ${GEO_TZ} ($(TZ="$GEO_TZ" date '+%Y-%m-%d %H:%M:%S %Z'))"
+echo "           系统语言: ${GEO_LOCALE} | Chrome: ${GEO_CHROME_LANG} (${GEO_ACCEPT_LANG})"
+
+if [ "$RESTART_APPS" = "1" ]; then
+  pkill -f "google-chrome|chromium|claude-desktop" 2>/dev/null || true
+  echo "[geo-sync] 已关闭运行中的 Chrome / Claude Desktop，重新打开图标即可应用新时区与语言。"
+fi

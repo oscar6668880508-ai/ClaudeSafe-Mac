@@ -1,0 +1,140 @@
+# ==============================================================================
+# ClaudeSafe —— macOS 专享高安全隔离 Claude 桌面编排
+# 架构：net (sing-box TUN + iptables 硬熔断 + 内核禁 IPv6) + desktop (最小权限无网卡桌面)
+# ==============================================================================
+
+name: claudesafe
+
+services:
+  # 1. 独立网络网关容器：独占网络命名空间与 /dev/net/tun
+  #    - 内核级彻底禁用 IPv6（sysctl）
+  #    - iptables OUTPUT 默认 DROP：仅放行 tun0、lo 及唯一上游代理 IP:端口
+  #    - 即使 sing-box 崩溃或宿主机代理中断，物理级零泄露
+  net:
+    build:
+      context: ./net
+      args:
+        HTTP_PROXY: ${PROXY_URL:-}
+        HTTPS_PROXY: ${PROXY_URL:-}
+        http_proxy: ${PROXY_URL:-}
+        https_proxy: ${PROXY_URL:-}
+        NO_PROXY: localhost,127.0.0.1,::1
+        no_proxy: localhost,127.0.0.1,::1
+    image: ${NET_IMAGE:-claudesafe-net:latest}
+    hostname: ${BOX_HOSTNAME:?请在 .env 中设置 BOX_HOSTNAME（双击 mac/start.command 可自动生成）}
+    mac_address: ${NET_MAC_ADDRESS:-00:1b:21:8a:4c:2e}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      # 内核级彻底关闭 IPv6，杜绝任何运营商 IPv6 前缀泄露
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+      - net.ipv6.conf.lo.disable_ipv6=1
+    environment:
+      ENABLE_HOSTRUN: ${ENABLE_HOSTRUN:-false}
+    volumes:
+      - ${SINGBOX_CONFIG:-./net/sing-box.json}:/etc/sing-box/config.json:ro
+      - ./net/resolv.conf:/etc/resolv.conf:ro
+    ports:
+      # 仅绑定 Mac 本机回环地址，局域网设备无法访问
+      - "127.0.0.1:${DESKTOP_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "ip link show tun0 >/dev/null 2>&1"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 2s
+    restart: unless-stopped
+
+  # 2. 隔离桌面容器：共享 net 命名空间，自身无网卡、无 NET_ADMIN、无 SYS_ADMIN、无 NET_RAW
+  desktop:
+    build:
+      context: ./desktop
+      args:
+        HTTP_PROXY: ${PROXY_URL:-}
+        HTTPS_PROXY: ${PROXY_URL:-}
+        http_proxy: ${PROXY_URL:-}
+        https_proxy: ${PROXY_URL:-}
+        NO_PROXY: localhost,127.0.0.1,::1
+        no_proxy: localhost,127.0.0.1,::1
+    image: ${DESKTOP_IMAGE:-claudesafe-desktop:latest}
+    network_mode: "service:net"
+    depends_on:
+      net:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    cap_add:
+      # 仅保留 s6-overlay 初始化与用户降权所需的最小能力集合（彻底剥离 NET_ADMIN/NET_RAW/SYS_ADMIN/SYS_TIME/SYS_PTRACE）
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+      - KILL
+      - SYS_CHROOT
+    pids_limit: 512
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      # 自动适配代理节点的时区与语言参数（由 05-geo-sync 在启动时动态覆盖系统与浏览器）
+      GEO_AUTO_SYNC: ${GEO_AUTO_SYNC:-true}
+      GEO_LANG_MODE: ${GEO_LANG_MODE:-auto}
+      MANUAL_TZ: ${MANUAL_TZ:-America/Los_Angeles}
+      MANUAL_LANG: ${MANUAL_LANG:-en_US.UTF-8}
+      ALLOW_FULL_SUDO: ${ALLOW_FULL_SUDO:-false}
+      # 网页桌面访问安全加固：开启 Basic Auth + 锁定本机 Origin + 禁用 Selkies 远控命令通道
+      SELKIES_ENABLE_BASIC_AUTH: "true"
+      CUSTOM_USER: ${WEB_USER:-desktop}
+      PASSWORD: ${WEB_PASSWORD:?请在 .env 中设置 WEB_PASSWORD（双击 mac/start.command 可自动生成）}
+      SELKIES_ALLOWED_ORIGINS: "http://127.0.0.1:${DESKTOP_PORT:-3000},http://localhost:${DESKTOP_PORT:-3000}"
+      SELKIES_COMMAND_ENABLED: "false"
+      # macOS Retina HiDPI 与流畅渲染优化
+      SELKIES_USE_CSS_SCALING: ${SELKIES_USE_CSS_SCALING:-false}
+      SELKIES_SCALING_DPI: "96"
+      GDK_SCALE: ${BOX_SCALE:-2}
+      QT_SCALE_FACTOR: ${BOX_SCALE:-2}
+      SELKIES_USE_BROWSER_CURSORS: "true"
+      SELKIES_ENCODER: "h264enc,jpeg"
+      SELKIES_VIDEO_CRF: "20,5-50"
+      SELKIES_VIDEO_PAINTOVER_CRF: "12,5-50"
+      SELKIES_VIDEO_FULLCOLOR: "true"
+      SELKIES_JPEG_QUALITY: "92,1-100"
+      SELKIES_PAINT_OVER_JPEG_QUALITY: "100,1-100"
+      SELKIES_CPU_ENCODE_THREADING: "true"
+      SELKIES_FRAMERATE: "60,8-120"
+      SELKIES_MAC_CMD_AS_CTRL: "true"
+      TITLE: ${UI_TITLE:-Desktop}
+    shm_size: "2gb"
+    volumes:
+      # 只读 DNS，强制所有域名解析进入 tun0 远端 DoH
+      - ./net/resolv.conf:/etc/resolv.conf:ro
+      # 用户持久化数据卷（Chrome 资料、Claude 登录态、身份文件、Geo 状态）
+      - data:/config
+      # 每实例独立命名工作卷（零宿主机 /Users 路径泄露，多账号物理级隔离）
+      - scratch-skills:/skills
+      - scratch-desktop:/workspace/Desktop
+      - scratch-downloads:/workspace/Downloads
+      - scratch-code:/workspace/code
+    mem_limit: ${MEM_LIMIT:-6g}
+    restart: unless-stopped
+
+volumes:
+  data:
+    name: ${DATA_VOLUME:-desktop_config}
+    external: true
+  scratch-skills:
+    name: ${DATA_VOLUME:-desktop_config}_skills
+  scratch-desktop:
+    name: ${DATA_VOLUME:-desktop_config}_desktop
+  scratch-downloads:
+    name: ${DATA_VOLUME:-desktop_config}_downloads
+  scratch-code:
+    name: ${DATA_VOLUME:-desktop_config}_code

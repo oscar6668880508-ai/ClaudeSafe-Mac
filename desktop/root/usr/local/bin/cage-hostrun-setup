@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# cage-hostrun-setup —— 安全加固版宿主机算力桥接向导
+# 相比 GoldCage 的安全提升：
+#   1. 默认关闭，需在 .env 显式设置 ENABLE_HOSTRUN=true 后防火墙才会放行宿主机 22 端口
+#   2. 指导在 Mac 宿主机 ~/.ssh/authorized_keys 中绑定 mac/hostrun-gate.sh 白名单网关
+#   3. 绝不向容器内 CLAUDE.md 写入真实 Mac 用户名或 Apple Silicon/硬件型号信息
+# ==============================================================================
+set -euo pipefail
+
+HOST_USER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --host-user) HOST_USER="$2"; shift 2 ;;
+    *) echo "用法: cage-hostrun-setup --host-user <Mac用户名>"; exit 1 ;;
+  esac
+done
+
+[ -n "$HOST_USER" ] || { echo "请指定宿主机用户名：cage-hostrun-setup --host-user <Mac用户名>"; exit 1; }
+
+SSH_DIR="/config/.ssh"
+KEY="${SSH_DIR}/hostrun_ed25519"
+CONF="/config/.hostrun.conf"
+mkdir -p "$SSH_DIR"
+chmod 700 "$SSH_DIR"
+
+if [ ! -f "$KEY" ]; then
+  ssh-keygen -t ed25519 -N "" -f "$KEY" -C "claudesafe-hostrun" >/dev/null
+  chmod 600 "$KEY"
+fi
+
+cat > "$CONF" <<EOF
+HOSTRUN_USER=$(printf '%q' "$HOST_USER")
+HOSTRUN_HOST=host.docker.internal
+HOSTRUN_KEY=$(printf '%q' "$KEY")
+EOF
+chmod 600 "$CONF"
+
+PUB="$(cat "${KEY}.pub")"
+
+if ! ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=accept-new \
+     "${HOST_USER}@host.docker.internal" "echo ok" >/dev/null 2>&1; then
+  echo
+  echo "========================================================================"
+  echo "  步骤 1：确认已在 .env 中设置 ENABLE_HOSTRUN=true 并重启了 net 容器"
+  echo "  步骤 2：在 Mac「系统设置 → 通用 → 共享」中开启「远程登录」"
+  echo "  步骤 3：将下面这行（带安全白名单网关限制）追加到 Mac 的 ~/.ssh/authorized_keys："
+  echo "========================================================================"
+  echo
+  echo "restrict,command=\"/path/to/Claude safe/mac/hostrun-gate.sh\" ${PUB}"
+  echo
+  echo "（请把 /path/to/Claude safe 替换为您本机项目目录的真实路径；完成后重新运行本命令验证）"
+  exit 0
+fi
+
+echo "[√] SSH 宿主机算力桥接连通成功！"
+echo "    使用方式：hostrun <您的编译/转码/构建命令>"
+echo "    安全说明：本向导不会向 CLAUDE.md 写入宿主机用户名或硬件型号。"

@@ -1,0 +1,45 @@
+name: Lint, Unit Tests & macOS Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Python scripts syntax
+        run: |
+          python3 -m py_compile mac/parse-node.py mac/ip-quality-audit.py net/ip-quality-audit.py tests/test_engine_scripts.py
+      - name: Ensure ip-quality-audit copies are in sync
+        run: |
+          cmp -s mac/ip-quality-audit.py net/ip-quality-audit.py
+          cmp -s mac/ip-quality-audit.py desktop/root/usr/local/bin/cage-ip-audit
+      - name: Run Python unit tests
+        run: |
+          python3 -m unittest discover -s tests -v
+      - name: Check Shell scripts syntax
+        run: |
+          sh -n net/entrypoint.sh
+          bash -n desktop/root/usr/local/bin/cage-theme
+          bash -n desktop/root/usr/local/bin/cage-launchers
+          bash -n desktop/root/usr/local/bin/cage-sync-geo
+          bash -n macos-app/build-app.sh
+      - name: Validate JSON configs
+        run: |
+          python3 -m json.tool net/sing-box.json.example >/dev/null
+      - name: Guard against committed secrets
+        run: |
+          ! git ls-files | grep -E '(^|/)\.env$|sing-box\.json$|nodes\.json$|ClaudeSafe\.app/'
+
+  macos-app-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and ad-hoc sign ClaudeSafe.app
+        run: |
+          ./macos-app/build-app.sh
+          codesign --verify --deep --strict ClaudeSafe.app
