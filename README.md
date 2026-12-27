@@ -1,8 +1,39 @@
-# ClaudeSafe — macOS 原生双容器隔离桌面（开源可二改）
+<div align="center">
+
+# ClaudeSafe
+
+**macOS 原生双容器隔离桌面 · 开源可二改**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
 [![Platform: macOS 14+](https://img.shields.io/badge/macOS-14%2B%20SwiftUI-0071e3.svg)](#快速开始与源码构建)
 [![Engine: OrbStack / Docker](https://img.shields.io/badge/Container-OrbStack%20%7C%20Docker-2496ed.svg)](#环境要求)
+
+</div>
+
+![ClaudeSafe for macOS 功能总览](docs/screenshots/overview-banner.png)
+
+## 目录
+
+- [界面预览（实机截图）](#界面预览实机截图)
+- [为什么需要 ClaudeSafe？](#为什么需要-claudesafe)
+- [核心特性](#核心特性)
+- [环境要求](#环境要求)
+- [快速开始与源码构建](#快速开始与源码构建)
+- [网络配置筛选与自建独享 VPS 接入](#网络配置筛选与自建独享-vps-接入)
+- [目录结构](#目录结构)
+- [二次开发与测试验证](#二次开发与测试验证)
+- [免责声明](#免责声明)
+- [开源协议](#开源协议)
+
+## 界面预览（实机截图）
+
+以下为 `ClaudeSafe.app` 实机界面。截图中的出口 IP 与节点信息已替换为示例值。
+
+| 三步引导与节点配置 | 三阶段 IP 质量检测 |
+| --- | --- |
+| ![三步引导与节点配置](docs/screenshots/launchpad.png) | ![三阶段 IP 质量检测报告](docs/screenshots/ip-audit.png) |
+
+![隔离桌面窗口](docs/screenshots/isolated-desktop.png)
 
 > **一款专为 macOS 打造的原生 SwiftUI 隔离桌面应用（`ClaudeSafe.app`）**：**全程傻瓜式引导，自动协助安装容器环境并帮你检测筛选适合的网络配置，无需懂 Docker 或命令行**。底层采用「网络网关容器 + 无网卡桌面容器」双容器物理隔离架构，内置 `sing-box` 透明代理与 `iptables` 硬熔断防火墙，支持**真实隧道三阶段 IP 质量评分、自动对齐节点时区与语言、多账号独立桌面防关联、零密码弹窗内嵌 60fps Retina 桌面**以及 **Mac 拖放无痕传文件**。
 
@@ -141,6 +172,8 @@ open ClaudeSafe.app
 ├── desktop/                                     # 隔离桌面镜像（Debian Trixie + XFCE + WhiteSur + Selkies）
 ├── mac/                                         # Python 节点解析引擎 (parse-node.py) 与三阶段 IP 审计脚本
 ├── tests/                                       # Python 单元测试套件 (test_engine_scripts.py)
+├── docs/screenshots/                            # 功能总览图与实机界面截图
+├── CHANGELOG.md                                 # 版本变更记录
 ├── compose.yaml / compose.dmi.yaml              # 双容器安全编排与可选 DMI 硬件信息伪装覆盖
 ├── SECURITY.md                                  # 安全边界、威胁模型与防泄露说明
 └── CONTRIBUTING.md                              # 二次开发、定制与 PR 贡献指南

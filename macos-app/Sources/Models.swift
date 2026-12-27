@@ -233,7 +233,7 @@ struct ImportedNode: Codable, Identifiable, Equatable {
     var latency_ms: Double?
     var raw_uri: String?
 
-    /// 仅用于界面显示：去掉名称里的所有国家/地区旗帜 emoji（区域指示符组合，如 🇺🇸 🇯🇵 🇹🇼；
+    /// 仅用于界面显示：去掉名称里的所有国家/地区旗帜 emoji（区域指示符组合；
     /// 国行 macOS 上部分旗帜会显示成方框叉号）。保存的节点名不变。
     var displayName: String {
         let scalars = Array(name.unicodeScalars)

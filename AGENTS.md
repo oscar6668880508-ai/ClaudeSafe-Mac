@@ -31,7 +31,7 @@ codesign --verify --deep --strict ClaudeSafe.app
 
 ## Styling & UX Conventions
 - **Aesthetic**: Native macOS light-mode, porcelain-white surfaces, warm terracotta accent (`#D95B38` / `rgb(0.85, 0.36, 0.22)`), restrained hairline borders, generous breathing room, tabular monospaced figures for IPs/latency/scores.
-- **Region Display Policy**: Never display the Taiwan flag emoji `🇹🇼` or replace it with a flag icon or `TW` flag badge. Display plain text `中国台湾`.
+- **Region Display Policy**: Never display the Taiwan flag emoji or replace it with a flag icon or `TW` flag badge. Display plain text `中国台湾`.
 - **Dynamic Viewport Fit**: Never force macOS fullscreen or force-resize the user's window. Selkies desktop must dynamically resize to fill 100% of the `WKWebView` viewport with zero black bars.
 - **Compliance Gate**: First-time users and users entering the testing stage must see and confirm the 4 Anti-Ban Iron Rules and Subscription Checklist highlights before proceeding.
 
@@ -43,4 +43,4 @@ codesign --verify --deep --strict ClaudeSafe.app
 ## Known Pitfalls
 1. **Selkies served HTML**: Running Selkies binary may serve its built-in `index.html` rather than `/usr/share/selkies/web/index.html`; always inject critical WebView CSS/JS via `WKUserScript` in `EmbeddedDesktopWebView.swift` in addition to `dpr-snippet.html`.
 2. **XFCE + Plank rendering without Xvfb black-box artifacts**: Keep `xfwm4 /general/use_compositing = false` (and disable `picom`) in headless Xvfb containers; otherwise software compositing can cause black boxes or flickering behind Plank/menus.
-3. **macOS China locale flag glyph**: `🇹🇼` renders as `☒` in macOS SwiftUI Text when system region is China mainland — never render the `🇹🇼` flag emoji or a `TW` flag badge; always render plain text `中国台湾`.
+3. **macOS China locale flag glyph**: The Taiwan flag emoji renders as a boxed cross in macOS SwiftUI Text when system region is China mainland — never render that flag emoji or a `TW` flag badge; always render plain text `中国台湾`.

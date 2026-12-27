@@ -1,0 +1,58 @@
+name: Bug 报告 / Bug report
+description: 报告 ClaudeSafe 的问题 / Report a problem with ClaudeSafe
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请不要粘贴真实 IP、节点链接、订阅 URL、UUID、密码或邮箱。
+        Thanks for the report. Do not paste real IPs, node links, subscription URLs, UUIDs, passwords, or email addresses.
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述 / What happened
+      description: 简要说明实际现象与期望结果。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS 版本 / macOS version
+      placeholder: "例如 macOS 15.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: 容器引擎 / Container engine
+      options:
+        - OrbStack
+        - Docker Desktop
+        - Colima
+        - 其他 / Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: 请先脱敏，去掉 IP、节点域名和密钥。
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认 / Privacy check
+      options:
+        - label: 我已确认本 Issue 不含真实 IP、节点地址、订阅链接或密钥。 / I confirm this issue contains no real IPs, node addresses, subscription URLs, or secrets.
+          required: true

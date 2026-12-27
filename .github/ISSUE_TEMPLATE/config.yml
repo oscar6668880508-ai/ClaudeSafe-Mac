@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题 / Security issue
+    url: https://github.com/oscar6668880508-ai/ClaudeSafe-Mac/blob/main/SECURITY.md
+    about: 请按 SECURITY.md 私下报告安全问题，不要公开贴出漏洞细节或密钥。
