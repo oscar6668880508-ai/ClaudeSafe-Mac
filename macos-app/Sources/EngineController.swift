@@ -75,6 +75,14 @@ final class EngineController: ObservableObject {
     /// 记录当前运行中的 net 容器实际加载的节点配置指纹，切换节点时强制重建 net 容器与 iptables 白名单
     var appliedNetFingerprintByInstance: [String: String] = [:]
     var cachedUseDMIOverride: Bool?
+    /// 运行期出口 IP 守护基准（记录进入桌面时通过校验的出口 IP 与国家，用于检测 IP 跳动）
+    var baselineExitByInstance: [String: (ip: String, country: String)] = [:]
+    /// 每个活跃桌面实例的运行期断连/IP跳动守护协程
+    var watchdogTasks: [String: Task<Void, Never>] = [:]
+    /// 正在运行 IP 跳动与断连守护的实例集合（驱动桌面顶栏绿色「IP 守护中」指示）
+    @Published var activeWatchdogInstances: Set<String> = []
+    /// 运行期熔断触发后保留在主窗口的醒目红色告警说明（按实例）
+    @Published var runtimeKillSwitchAlertByInstance: [String: String] = [:]
     /// 最近一次 Docker 检测是否因为命令超时而没有拿到结果
     @Published var dockerStatusTimedOut = false
     /// 是否已完成至少一次本地容器引擎检测（用于避免启动瞬间闪现「未安装」引导卡）

@@ -248,11 +248,17 @@ extension EngineController {
                     await updateEnvValues(for: instanceName, updates: ["LOCKED_COUNTRY": lockCC])
                 }
             }
+            runtimeKillSwitchAlertByInstance.removeValue(forKey: instanceName)
             instances[idx].isRunning = true
             instances[idx].isMockSandboxDesktop = false
             instances[idx].workspaceMode = .embeddedDesktop
             reloadDesktopWebView(for: instanceName)
             pendingDesktopWindowRequest = DesktopWindowRequest(instanceName: instanceName)
+
+            // 启动运行期断连与 IP 跳动硬熔断守护：一旦断网或出口 IP 突然跳动，立即自动关停容器并关闭桌面窗口
+            if !developerMode, let base = baselineExitByInstance[instanceName] {
+                startRuntimeExitWatchdog(for: instanceName, baselineIP: base.ip, baselineCountry: base.country)
+            }
         }
     }
 
@@ -312,7 +318,131 @@ extension EngineController {
             showToast("地区核对不一致：节点真实出口位于 \(TargetRegion.displayName(for: actualCC)) (\(q.ip))，与所选目标地区 \(TargetRegion.displayName(for: expectedCC)) 不符，已自动断开容器！", style: .warning)
             return false
         }
+        baselineExitByInstance[instanceName] = (ip: q.ip, country: actualCC)
         return true
+    }
+
+    // MARK: - Runtime Disconnect & Exit-IP Jump Kill-Switch Watchdog
+
+    func startRuntimeExitWatchdog(for instanceName: String, baselineIP: String, baselineCountry: String) {
+        stopRuntimeExitWatchdog(for: instanceName)
+        baselineExitByInstance[instanceName] = (ip: baselineIP, country: baselineCountry)
+        activeWatchdogInstances.insert(instanceName)
+        appendConsole("[IP 守护] 已启动 \(instanceName) 运行期硬熔断监控（基准出口：\(baselineIP) · \(TargetRegion.displayName(for: baselineCountry))，每 15 秒核验连通性与 IP 稳定性）。\n")
+
+        watchdogTasks[instanceName] = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                Task { @MainActor in
+                    self.activeWatchdogInstances.remove(instanceName)
+                }
+            }
+
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if Task.isCancelled { break }
+
+                guard let inst = self.instances.first(where: { $0.name == instanceName }),
+                      inst.workspaceMode == .embeddedDesktop,
+                      !inst.isMockSandboxDesktop,
+                      self.dockerInfo.isRunning else {
+                    break
+                }
+                // 正在执行用户主动测 IP 时跳过该轮守护
+                if self.auditingInstanceNames.contains(instanceName) || self.verifyingInstanceNames.contains(instanceName) {
+                    continue
+                }
+
+                let firstProbe = await self.probeLiveContainerExitOnce(for: inst)
+                if Task.isCancelled { break }
+
+                // 情况 1：网络断连或超时 -> 3 秒后立即复核一次，连续 2 次不通则立刻熔断关停容器！
+                if firstProbe == nil {
+                    self.appendConsole("[IP 守护] 警告：\(instanceName) 首次隧道探测无响应，3 秒后进行断连复核…\n")
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    if Task.isCancelled { break }
+                    guard let latestInst = self.instances.first(where: { $0.name == instanceName }),
+                          latestInst.workspaceMode == .embeddedDesktop else { break }
+
+                    let retryProbe = await self.probeLiveContainerExitOnce(for: latestInst)
+                    if retryProbe == nil {
+                        await self.triggerRuntimeKillSwitch(
+                            for: instanceName,
+                            reason: "安全熔断：检测到隔离容器网络已断连（连续 2 次复核无法出网），已立即自动关闭容器与隔离桌面窗口，防止异常重连泄露。"
+                        )
+                        break
+                    }
+                    if let q = retryProbe {
+                        if await self.evaluateWatchdogProbe(q, for: instanceName, baselineIP: baselineIP, baselineCountry: baselineCountry) {
+                            break
+                        }
+                    }
+                    continue
+                }
+
+                // 情况 2：连通正常 -> 零容忍校验出口 IP 跳动、国家跳变、高危地区与 IPv6/DNS 泄露
+                if let q = firstProbe {
+                    if await self.evaluateWatchdogProbe(q, for: instanceName, baselineIP: baselineIP, baselineCountry: baselineCountry) {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    func stopRuntimeExitWatchdog(for instanceName: String) {
+        watchdogTasks[instanceName]?.cancel()
+        watchdogTasks.removeValue(forKey: instanceName)
+        activeWatchdogInstances.remove(instanceName)
+    }
+
+    private func probeLiveContainerExitOnce(for inst: CageInstance) async -> QuickIPCheckResult? {
+        let res = await runQuickCommand(
+            composeBaseArgs(for: inst) + [
+                "exec", "-T", "net", "python3", "/usr/local/bin/cage-ip-audit",
+                "--in-container", "--quick"
+            ],
+            timeout: 10
+        )
+        guard res.exitCode == 0,
+              let data = res.stdout.data(using: .utf8),
+              let q = try? JSONDecoder().decode(QuickIPCheckResult.self, from: data),
+              q.ok, !q.ip.isEmpty else {
+            return nil
+        }
+        return q
+    }
+
+    /// 返回 true 表示已触发硬熔断并应结束守护循环
+    private func evaluateWatchdogProbe(_ q: QuickIPCheckResult, for instanceName: String, baselineIP: String, baselineCountry: String) async -> Bool {
+        let actualCC = q.country.uppercased()
+        if IPQualityReport.blockedCountryCodes.contains(actualCC) || q.ipv6_leaked || q.dns_leak {
+            await triggerRuntimeKillSwitch(
+                for: instanceName,
+                reason: "安全熔断：运行期间检测到出口落入高危不支持地区（\(TargetRegion.displayName(for: actualCC)) · \(q.ip)）或存在 IPv6/DNS 泄露，已立即自动关闭隔离容器与桌面窗口！"
+            )
+            return true
+        }
+        if q.ip != baselineIP || (!baselineCountry.isEmpty && actualCC != baselineCountry) {
+            await triggerRuntimeKillSwitch(
+                for: instanceName,
+                reason: "安全熔断：运行期间检测到出口 IP 发生跳动（\(baselineIP) → \(q.ip) · \(TargetRegion.displayName(for: actualCC))），已立即自动关闭隔离容器与桌面窗口！请重新检测 IP 确认无误后再进入。"
+            )
+            return true
+        }
+        return false
+    }
+
+    private func triggerRuntimeKillSwitch(for instanceName: String, reason: String) async {
+        stopRuntimeExitWatchdog(for: instanceName)
+        baselineExitByInstance.removeValue(forKey: instanceName)
+        appendConsole("[安全熔断] \(reason)\n")
+        if let inst = instances.first(where: { $0.name == instanceName }) {
+            await stopInstance(inst, silent: true)
+        }
+        invalidateIPReport(for: instanceName)
+        runtimeKillSwitchAlertByInstance[instanceName] = reason
+        showToast(reason, style: .error)
     }
 
     func updateBuildProgress(from chunk: String) {
@@ -352,6 +482,7 @@ extension EngineController {
     }
 
     func exitEmbeddedDesktopView(for instanceName: String) {
+        stopRuntimeExitWatchdog(for: instanceName)
         showConsole = false
         var shouldDisconnect = false
         if let idx = instances.firstIndex(where: { $0.name == instanceName }) {
@@ -443,6 +574,8 @@ extension EngineController {
     }
 
     func stopInstance(_ inst: CageInstance, silent: Bool = false) async {
+        stopRuntimeExitWatchdog(for: inst.name)
+        baselineExitByInstance.removeValue(forKey: inst.name)
         let wasBusy = isBusy
         if !wasBusy { isBusy = true }
         busyTitle = "正在停止 \(inst.displayTitle)..."

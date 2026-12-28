@@ -250,6 +250,37 @@ struct InstanceLaunchpadView: View {
                 }
                 .padding(.bottom, 2)
 
+                // Runtime Kill-Switch Alert Banner (Visible when network disconnect or exit IP jump auto-stopped the container)
+                if let ksAlert = engine.runtimeKillSwitchAlertByInstance[instance.name] {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "bolt.shield.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(CSColor.danger)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("安全熔断已自动关闭容器")
+                                .font(.callout.weight(.bold))
+                                .foregroundStyle(CSColor.danger)
+                            Text(ksAlert)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button("知道了") {
+                            engine.runtimeKillSwitchAlertByInstance.removeValue(forKey: instance.name)
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CSColor.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(CSColor.danger.opacity(0.32), lineWidth: 1)
+                    )
+                }
+
                 // Container Engine Download / Scan Guidance (Visible when OrbStack/Docker is not installed or not running)
                 if engine.hasCheckedDocker && !engine.developerMode && (!engine.dockerInfo.isInstalled || !engine.dockerInfo.isRunning) {
                     ContainerEngineOnboardingCard(engine: engine)

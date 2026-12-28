@@ -254,6 +254,20 @@ struct EmbeddedDesktopWorkspaceView: View {
                         CSScorePill(score: sc, compact: true)
                     }
 
+                    if engine.activeWatchdogInstances.contains(instance.name) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("IP 守护中")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(CSColor.good)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(CSColor.good.opacity(0.12), in: Capsule())
+                        .help("每 15 秒实时监控出口 IP 与网络连通性，网络断连或 IP 突然跳动时立即自动关闭容器并退出桌面")
+                    }
+
                     if instance.isMockSandboxDesktop {
                         Text("沙盒预览 · 模拟数据")
                             .font(.system(size: 10.5, weight: .semibold))

@@ -178,8 +178,10 @@ extension EngineController {
         if autoTest, let inst = instances.first(where: { $0.name == instanceName }) {
             _ = await runThreeStageIPAudit(for: inst)
         } else if nodeChanged, let inst = instances.first(where: { $0.name == instanceName }) {
-            if inst.workspaceMode == .embeddedDesktop && inst.isRunning {
-                await recreateNetForActiveDesktop(inst)
+            // 新节点尚未通过 IP 检测，若原容器或桌面仍在运行，必须立即关闭容器，严禁顶着未验证节点保持运行
+            if inst.isRunning || inst.workspaceMode == .embeddedDesktop {
+                await stopInstance(inst, silent: true)
+                showToast("已切换至新节点并自动关闭容器：新节点通过 IP 检测后方可重新进入桌面", style: .warning)
             } else {
                 await ensureDisconnectedIfIdle(for: instanceName, silent: true)
             }
@@ -543,6 +545,7 @@ extension EngineController {
         }
 
         let auditedFingerprint = currentInst.currentNodeFingerprint
+        runtimeKillSwitchAlertByInstance.removeValue(forKey: instanceName)
         isBusy = true
         auditingInstanceNames.insert(instanceName)
         defer {
@@ -559,11 +562,15 @@ extension EngineController {
         }
 
         if !tunnelReady && currentInst.nodeSummary.mode != "local_gateway" {
+            await forceStopContainerWhenIPNotPassed(
+                for: instanceName,
+                toastMessage: !dockerInfo.isInstalled
+                    ? "未检测到 OrbStack / Docker：直连节点需要在真实隔离网关隧道内测 IP，请先安装或定位容器引擎"
+                    : "隔离网关隧道未能建立连接，已自动关闭容器，请检查所选节点地址/端口是否可用",
+                style: !dockerInfo.isInstalled ? .warning : .error
+            )
             if !dockerInfo.isInstalled {
                 selection = .dockerEngine
-                showToast("未检测到 OrbStack / Docker：直连节点需要在真实隔离网关隧道内测 IP，请先安装或定位容器引擎", style: .warning)
-            } else {
-                showToast("隔离网关隧道未能建立连接，请检查所选节点地址/端口是否可用或确认 OrbStack 已运行", style: .error)
             }
             return nil
         }
@@ -594,14 +601,26 @@ extension EngineController {
             if res.exitCode == 0, let data = res.stdout.data(using: .utf8),
                let report = try? JSONDecoder().decode(IPQualityReport.self, from: data) {
                 saveReport(report, for: instanceName, auditedFingerprint: auditedFingerprint)
+                let finalReport = instances.first(where: { $0.name == instanceName })?.ipReport ?? report
                 if let latestInst = instances.first(where: { $0.name == instanceName }),
                    latestInst.currentNodeFingerprint == auditedFingerprint {
-                    recordPassedAuditIfEligible(latestInst.ipReport ?? report, for: latestInst)
+                    recordPassedAuditIfEligible(finalReport, for: latestInst)
                 }
-                if !report.ok || !report.exitMeasured {
-                    showToast("节点连接失败：隧道内无法连通海外网络，请检查节点可用性或更换节点", style: .error)
+                // 只要 IP 检测未通过（无法出网 / 高危地区 / 地区不匹配 / 存在泄露 / 低分未达标），强制关闭容器与桌面窗口
+                if !finalReport.canSafelyEnter {
+                    let msg: String
+                    if !finalReport.ok || !finalReport.exitMeasured {
+                        msg = "节点连接失败：隧道内无法连通海外网络，已自动关闭容器，请检查或更换节点"
+                    } else if finalReport.isHardBlocked {
+                        msg = "高危地区拦截（\(finalReport.displayActualRegionName)）：已强制关闭容器并禁止进入桌面"
+                    } else if !finalReport.region_matched {
+                        msg = "地区核对不一致（选 \(finalReport.displayExpectedRegionName) ≠ 实测 \(finalReport.displayActualRegionName)）：已自动关闭容器"
+                    } else {
+                        msg = "IP 检测未通过（\(finalReport.score)分 / 存在风险异常）：已自动关闭容器，建议更换纯净独享节点"
+                    }
+                    await forceStopContainerWhenIPNotPassed(for: instanceName, toastMessage: msg, style: finalReport.isHardBlocked || !finalReport.ok ? .error : .warning)
                 }
-                return instances.first(where: { $0.name == instanceName })?.ipReport ?? report
+                return finalReport
             }
         } else if freshInst.nodeSummary.mode == "local_gateway" {
             let auditScript = workspaceURL.appendingPathComponent("mac/ip-quality-audit.py").path
@@ -616,16 +635,37 @@ extension EngineController {
             if res.exitCode == 0, let data = res.stdout.data(using: .utf8),
                let report = try? JSONDecoder().decode(IPQualityReport.self, from: data) {
                 saveReport(report, for: instanceName, auditedFingerprint: auditedFingerprint)
+                let finalReport = instances.first(where: { $0.name == instanceName })?.ipReport ?? report
                 if let latestInst = instances.first(where: { $0.name == instanceName }),
                    latestInst.currentNodeFingerprint == auditedFingerprint {
-                    recordPassedAuditIfEligible(latestInst.ipReport ?? report, for: latestInst)
+                    recordPassedAuditIfEligible(finalReport, for: latestInst)
                 }
-                return instances.first(where: { $0.name == instanceName })?.ipReport ?? report
+                if !finalReport.canSafelyEnter {
+                    await forceStopContainerWhenIPNotPassed(
+                        for: instanceName,
+                        toastMessage: "IP 检测未通过（\(finalReport.score)分 · \(finalReport.displayActualRegionName)）：已确保容器处于关闭断联状态",
+                        style: .warning
+                    )
+                }
+                return finalReport
             }
         }
 
-        showToast("IP 质量检测执行失败，请检查节点连通性或本地代理状态", style: .error)
+        await forceStopContainerWhenIPNotPassed(for: instanceName, toastMessage: "IP 质量检测执行失败，已自动关闭容器，请检查节点连通性或本地代理状态", style: .error)
         return nil
+    }
+
+    /// 任何未通过 IP 检测的场景都必须强制停掉容器并关闭已打开的隔离桌面窗口
+    func forceStopContainerWhenIPNotPassed(for instanceName: String, toastMessage: String, style: ToastStyle) async {
+        stopRuntimeExitWatchdog(for: instanceName)
+        if let inst = instances.first(where: { $0.name == instanceName }) {
+            let proj = inst.composeProjectName
+            let runningNow = dockerInfo.isRunning ? await hasRunningProjectContainers(projectName: proj) : false
+            if runningNow || inst.isRunning || inst.workspaceMode == .embeddedDesktop {
+                await stopInstance(inst, silent: true)
+            }
+        }
+        showToast(toastMessage, style: style)
     }
 
     /// 保存 IP 检测报告（注意：仅在真正进入隔离桌面时才锁定 LOCKED_COUNTRY，配置页测 IP 绝不提前锁死地区！）
